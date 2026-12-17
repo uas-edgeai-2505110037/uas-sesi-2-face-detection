@@ -1,0 +1,61 @@
+limit_req_zone $binary_remote_addr zone=perip:10m rate=2r/s;
+limit_req_status 429;
+
+# HTTP -> HTTPS (301)
+server {
+    listen 8080;
+    add_header X-UAS-Group "${UAS_GROUP}" always;
+
+    location = /healthz {
+        return 200 "ok\n";
+    }
+    location / {
+        return 301 https://$host$request_uri;
+    }
+}
+
+# HTTPS publik
+server {
+    listen 8443 ssl;
+    ssl_certificate     /etc/nginx/secrets/fullchain.pem;
+    ssl_certificate_key /etc/nginx/secrets/privkey.pem;
+    client_max_body_size 10m;
+    add_header X-UAS-Group "${UAS_GROUP}" always;
+
+    # Rate limit 2 req/detik per IP, kelebihan ditolak 429
+    limit_req zone=perip burst=5 nodelay;
+
+    # Admin API: Basic Auth, lalu diteruskan ke Jetson dengan token
+    location ~ ^/api/logs/(clear|export)$ {
+        auth_basic "Admin UAS";
+        auth_basic_user_file /etc/nginx/secrets/.htpasswd;
+        proxy_pass http://${JETSON_VPN_IP};
+        proxy_set_header X-Edge-Token "${EDGE_TOKEN}";
+        proxy_set_header Host $host;
+        proxy_read_timeout 120s;
+    }
+
+    # API publik (deteksi wajah, riwayat): diteruskan ke Jetson dengan token
+    location /api/ {
+        proxy_pass http://${JETSON_VPN_IP};
+        proxy_set_header X-Edge-Token "${EDGE_TOKEN}";
+        proxy_set_header Host $host;
+        proxy_read_timeout 120s;
+    }
+
+    # Halaman admin: Basic Auth
+    location ~ ^/admin(/.*)?$ {
+        auth_basic "Admin UAS";
+        auth_basic_user_file /etc/nginx/secrets/.htpasswd;
+        proxy_pass http://dashboard:8000;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+    }
+
+    # Halaman utama: publik
+    location / {
+        proxy_pass http://dashboard:8000;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+    }
+}
